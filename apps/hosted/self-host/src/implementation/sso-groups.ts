@@ -19,13 +19,14 @@ export const decodeSsoGroups: SsoGroupNames = (idToken) => {
     const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const payload = JSON.parse(atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4))) as {
       executor_groups?: unknown;
-      groups?: unknown;
     };
-    const claimed = payload.executor_groups ?? payload.groups;
+    // The profile's groups claim is unfiltered and must never grant access.
+    const claimed = payload.executor_groups;
     if (!Array.isArray(claimed)) return [];
-    return claimed.filter((group): group is string => typeof group === "string").map(
-      (group) => group.trim(),
-    ).filter((group) => group.length > 0 && group.length <= 80);
+    return claimed
+      .filter((group): group is string => typeof group === "string")
+      .map((group) => group.trim())
+      .filter((group) => group.length > 0 && group.length <= 80);
   } catch {
     return [];
   }
