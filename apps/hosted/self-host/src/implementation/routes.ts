@@ -197,6 +197,7 @@ export const selfHostRouteMap = <DashboardE, DashboardR>(options: {
       HttpRouter.provideRequest(localSourceFormatter),
       Layer.provide(appUi.dashboard.pipe(Layer.provide(appView))),
       HttpRouter.provideRequest(auth.appSessions),
+      HttpRouter.provideRequest(auth.apiIdentity),
       HttpRouter.provideRequest(
         catalogLive(
           document.document,
