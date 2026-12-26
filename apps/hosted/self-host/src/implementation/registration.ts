@@ -12,6 +12,7 @@ import { APIError, createAuthEndpoint, isAPIError } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { inviterMayInvite, joinOrganization } from "@executor-js/hosted-server";
 import { SsoRefusal } from "@executor-js/hosted-self-host-web/sso";
+import { decodeSsoGroups, type SsoGroupSync } from "./sso-groups.ts";
 import { Cause, Effect, Exit, Schema } from "effect";
 import { z } from "zod";
 import type { selfHostAuthSettings } from "./auth-options.ts";
@@ -71,12 +72,26 @@ const adapterFor = (ctx: GenericEndpointContext) =>
 const isSsoCallback = (ctx: GenericEndpointContext) =>
   ctx.path === "/callback/:id" && ctx.params?.id === "sso";
 
+const memberIdOf = (member: unknown) => {
+  if (!(typeof member === "object" && member !== null && "id" in member)) return undefined;
+  const id = (member as { id?: unknown }).id;
+  return typeof id === "string" && id !== "" ? id : undefined;
+};
+
 const instanceOrganization = (ctx: GenericEndpointContext) =>
   Effect.gen(function* () {
     const adapter = yield* adapterFor(ctx);
-    const organizations = yield* call(() => adapter.findMany({ model: "organization", limit: 2 }));
-    if (organizations.length !== 1) {
-      const message = "The instance must have exactly one organization. Contact its administrator.";
+    // The instance organization is the first one created: setup makes it (slug
+    // "executor") and sessions default to it. Members may create more organizations.
+    const organizations = yield* call(() =>
+      adapter.findMany({
+        model: "organization",
+        limit: 1,
+        sortBy: { field: "createdAt", direction: "asc" },
+      }),
+    );
+    if (organizations.length === 0) {
+      const message = "The instance must have at least one organization. Contact its administrator.";
       return yield* isSsoCallback(ctx)
         ? refuseSso(SsoRefusal.instanceNotReady, message)
         : deny(message);
@@ -84,7 +99,10 @@ const instanceOrganization = (ctx: GenericEndpointContext) =>
     return yield* decode(Organization, organizations[0]);
   });
 
-export const selfHostUserHooks = (settings: Effect.Success<typeof selfHostAuthSettings>) =>
+export const selfHostUserHooks = (
+  settings: Effect.Success<typeof selfHostAuthSettings>,
+  syncSsoGroups: SsoGroupSync = () => Promise.resolve(),
+) =>
   ({
     user: {
       create: {
@@ -116,6 +134,7 @@ export const selfHostUserHooks = (settings: Effect.Success<typeof selfHostAuthSe
         before: (session, ctx) =>
           run(
             Effect.gen(function* () {
+              let createdMember: unknown;
               if (!ctx) return yield* deny("A sign-in request is required.");
               const adapter = yield* adapterFor(ctx);
               const org = yield* instanceOrganization(ctx);
@@ -160,6 +179,34 @@ export const selfHostUserHooks = (settings: Effect.Success<typeof selfHostAuthSe
                     role: "member",
                   }),
                 );
+                createdMember = yield* call(() =>
+                  adapter.findOne({
+                    model: "member",
+                    where: [
+                      { field: "organizationId", value: org.id },
+                      { field: "userId", value: user.id },
+                    ],
+                    limit: 1,
+                  }),
+                );
+              }
+              const memberId =
+                (member !== null ? memberIdOf(member) : undefined) ??
+                memberIdOf(createdMember);
+              if (isSsoCallback(ctx) && settings.sso !== null && memberId !== undefined) {
+                const accounts = yield* call(() =>
+                  adapter.findMany({
+                    model: "account",
+                    where: [
+                      { field: "userId", value: session.userId },
+                      { field: "providerId", value: "sso" },
+                    ],
+                    limit: 1,
+                  }),
+                );
+                const idToken = (accounts[0] as { idToken?: string | null } | undefined)?.idToken;
+                const groups = decodeSsoGroups(idToken);
+                if (groups.length > 0) yield* call(() => syncSsoGroups(org.id, memberId, groups));
               }
               return { data: { ...session, activeOrganizationId: org.id } };
             }),

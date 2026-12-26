@@ -8,6 +8,7 @@ import { genericOAuth } from "better-auth/plugins/generic-oauth";
 import { organization } from "better-auth/plugins/organization";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import { decodeSsoGroups } from "./sso-groups.ts";
 
 const httpsUrl = (message: string) =>
   Schema.String.check(
@@ -113,9 +114,12 @@ export const selfHostAuthOptions = (
   const base = authOptions({ ...settings, impersonation: "off" }, ipAddressHeaders, observers);
   return {
     ...base,
+    // OAuth tokens stay unencrypted on self-host so the SSO sign-in hook can read
+    // group claims from the ID token and keep organization groups in sync.
+    account: { encryptOAuthTokens: false },
     emailAndPassword: { enabled: true, disableSignUp: true },
     plugins: [
-      organization({ disableOrganizationDeletion: true, allowUserToCreateOrganization: false }),
+      organization({ disableOrganizationDeletion: true, allowUserToCreateOrganization: true }),
       ...base.plugins,
       genericOAuth({
         config:
@@ -129,7 +133,7 @@ export const selfHostAuthOptions = (
                   clientId: settings.sso.clientId,
                   clientSecret: Redacted.value(settings.sso.clientSecret),
                   requireIdTokenVerification: true,
-                  scopes: ["openid", "email", "profile"],
+                  scopes: ["openid", "email", "profile", "executor-groups"],
                 },
               ],
       }),
